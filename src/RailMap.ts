@@ -191,11 +191,16 @@ export class Locate extends Command.Service<Locate>()("rail/Locate", {
       Effect.tryPromise({
         try: () =>
           new Promise<GeolocationPosition>((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, {
-              enableHighAccuracy: false,
-              timeout: 10_000,
-              maximumAge: 60_000
-            })
+            navigator.geolocation.getCurrentPosition(
+              resolve,
+              (failure) =>
+                reject(new Error(failure.message || `Location error ${failure.code}`)),
+              {
+                enableHighAccuracy: false,
+                timeout: 10_000,
+                maximumAge: 60_000
+              }
+            )
           }),
         catch: (cause) => (cause instanceof Error ? cause.message : String(cause))
       }).pipe(
