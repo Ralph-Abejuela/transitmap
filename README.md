@@ -94,7 +94,13 @@ Press a row to select that station. If its line is hidden, the map shows the lin
 
 The button asks the browser for a position. While the request runs, the button reads "Locating…" and cannot be pressed again. When the position arrives, the map draws an amber dot with the accuracy circle, and the panel names the nearest station and the distance to it.
 
-The browser reports a reason when it fails. The app explains the reason: a blocked permission, no position, or a timeout. The app tries a timeout once more with a longer limit before it reports the failure.
+When the request fails, the app reads the browser permission and names the cause:
+
+- **Blocked.** The app says so at once and does not ask the browser for a position.
+- **Waiting for permission.** The browser prompt has no answer yet. The app stops after 12 s and asks you to choose Allow.
+- **Allowed, but no position.** The app asks you to check that location services are on.
+
+A timeout is retried once with a longer limit. A pending permission is not retried, because a second request cannot make you answer the prompt.
 
 ## Deploy
 
