@@ -148,3 +148,56 @@ export const distanceMetres = (
     Math.cos(toRadians(a.lat)) * Math.cos(toRadians(b.lat)) * Math.sin(dLng / 2) ** 2
   return Math.round(2 * radius * Math.asin(Math.sqrt(h)))
 }
+
+/*
+ * 600 m is the widest walk a rider accepts as a transfer. It covers the three
+ * joined pairs (206, 298, 435 m) and the two unjoined walks riders actually
+ * make (Carriedo to Recto 571 m, Baclaran to Taft Avenue 582 m), and stops
+ * before the next pair, Bambang to Recto at 866 m.
+ */
+export const TRANSFER_RADIUS_M = 600
+
+export type TransferKind = "interchange" | "nearby"
+
+export interface Transfer {
+  readonly station: Station
+  readonly metres: number
+  readonly kind: TransferKind
+}
+
+export const transfersOf = (
+  station: Station,
+  radius: number = TRANSFER_RADIUS_M
+): ReadonlyArray<Transfer> =>
+  stations
+    .filter((other) => other.line !== station.line)
+    .map((other) => ({
+      station: other,
+      metres: distanceMetres(station, other),
+      kind: station.interchangeOf.includes(other.key)
+        ? ("interchange" as const)
+        : ("nearby" as const)
+    }))
+    .filter((transfer) => transfer.metres <= radius)
+    .sort(
+      (a, b) =>
+        a.metres - b.metres ||
+        a.station.key.localeCompare(b.station.key) ||
+        a.station.line.localeCompare(b.station.line)
+    )
+
+export const nearestStation = (
+  point: { readonly lat: number; readonly lng: number },
+  candidates: ReadonlyArray<Station> = stations
+): Station | null => {
+  let best: Station | null = null
+  let bestMetres = Number.POSITIVE_INFINITY
+  for (const station of candidates) {
+    const metres = distanceMetres(point, station)
+    if (metres < bestMetres) {
+      best = station
+      bestMetres = metres
+    }
+  }
+  return best
+}

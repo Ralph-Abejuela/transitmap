@@ -1,6 +1,6 @@
 # Metro Manila rail map
 
-A map of the three rail lines in Metro Manila that carry passengers today: LRT-1, LRT-2, and MRT-3. The map shows 51 stations. You can filter lines, search for a station, and read station details.
+A map of the three rail lines in Metro Manila that carry passengers today: LRT-1, LRT-2, and MRT-3. The map shows 51 stations. You can filter lines, search for a station, step from station to station with Previous and Next, and read station details. Each station lists the other lines within walking distance.
 
 PNR Metro Commuter is not on this map. It stopped on 28 March 2024 for NSCR construction. Lines under construction are also not on this map.
 
@@ -27,7 +27,7 @@ PNR Metro Commuter is not on this map. It stopped on 28 March 2024 for NSCR cons
 
 ## Test and build
 
-- `pnpm test` runs the data tests.
+- `pnpm test` runs the data tests and the property tests. The property tests use fast-check. They cover the stepping order, the transfer geometry, the search, and the retry of a location request.
 - `pnpm build` type-checks the code and writes `dist/`.
 
 ## Refresh the line data
@@ -70,16 +70,31 @@ If a check fails, the script stops. It writes no file, and the old file stays.
 The app uses Effect UI, not React. A component holds a Model. Messages change the Model through `update`. The `view` draws the Model.
 
 - `src/RailMap.ts` holds the component: the model, the messages, the update handlers, the view, the Leaflet mount, and the locate-me command.
-- `src/Network.ts` decodes both data files with Effect Schema. It builds the line list, the station index, and the three interchange pairs.
+- `src/Network.ts` decodes both data files with Effect Schema. It builds the line list, the station index and the transfers.
+- `src/Navigation.ts` holds the decisions that need no browser: stepping, line visibility, search, and the selection rule.
+- `src/Locate.ts` holds the browser location request, its retry, and the message for each error code.
 - `src/main.ts` mounts the component into `#app`.
 
 Leaflet is imperative, so it runs inside a mount. `Mount.makeStream("DrawRailMap", ...)` gives Leaflet the map node. The mount redraws on each args change. It sends a station click back to the app as a message. Effect UI owns the state, and Leaflet owns the drawing.
 
-The map has three interchange pairs. Each pair is two separate stations with a walkway:
+A selected station gets a larger circle, a white ring, and a label that stays on screen. The map moves to the station only when the station is off screen or the zoom is wide. A station that is already visible stays still.
 
-- Doroteo Jose (LRT-1) and Recto (LRT-2)
-- EDSA (LRT-1) and Taft Avenue (MRT-3)
-- Araneta Center–Cubao (LRT-2) and Araneta Center–Cubao (MRT-3)
+## Transfers
+
+A station lists another line when a station on that line is within 600 m. Each row gives the line, the straight-line distance, and one of two kinds:
+
+- **Walkway link**: the two stations are joined by a walkway. There are three: Doroteo Jose and Recto, EDSA and Taft Avenue, and Araneta Center–Cubao on both lines.
+- **Short walk, not joined**: the stations are separate, and passengers walk between them. There are two: Carriedo and Recto, and Baclaran and Taft Avenue.
+
+Press a row to select that station. If its line is hidden, the map shows the line again.
+
+600 m covers all five pairs and stops before the next one, Bambang and Recto, at 866 m.
+
+## Locate me
+
+The button asks the browser for a position. While the request runs, the button reads "Locating…" and cannot be pressed again. When the position arrives, the map draws an amber dot with the accuracy circle, and the panel names the nearest station and the distance to it.
+
+The browser reports a reason when it fails. The app explains the reason: a blocked permission, no position, or a timeout. The app tries a timeout once more with a longer limit before it reports the failure.
 
 ## Deploy
 
@@ -88,6 +103,8 @@ The map has three interchange pairs. Each pair is two separate stations with a w
 ## Known limits
 
 - The map is a static reference. It has no live train positions and no arrival times.
-- A station dot on the map is not reachable with the keyboard. The search box gives a keyboard path to every station.
+- A station dot on the map is not reachable with the keyboard. The search box and Previous and Next give a keyboard path to every station.
+- A station dot is about 10 px wide, which is small for a thumb. On a phone, use the search box or Previous and Next.
 - Walkway distances are straight-line distances, not walking distance.
 - Opening years come from Wikipedia. A missing value shows as "Not recorded".
+- The app reads the reduced-motion setting once, when the map starts.

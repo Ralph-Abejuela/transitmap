@@ -14,6 +14,7 @@
     "@effect/vitest": "^4.2.0",
     "@types/leaflet": "^1.9.23",
     "@types/node": "^26.6.11",
+    "fast-check": "^4.11.0",
     "happy-dom": "^21.0.4",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",
