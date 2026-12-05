@@ -11,7 +11,7 @@ import {
   StopSchema
 } from "./domain/schema.ts"
 
-export const TabSchema = Schema.Literals(["explore", "trip"])
+export const TabSchema = Schema.Literals(["explore", "trip", "routes"])
 
 export const RoleSchema = Schema.Literals(["from", "to", "waypoint"])
 
@@ -40,6 +40,7 @@ export const TransitMessage = UiSchema.TaggedEnum({
   ClickedStop: { id: Schema.String },
   SteppedStop: { delta: Schema.Number },
   ChoseRoute: { routeId: Schema.String },
+  ShowedMoreRoutes: {},
   RequestedClearSelection: {},
   UpdatedSearch: { value: Schema.String },
   StartedEditing: { role: RoleSchema },

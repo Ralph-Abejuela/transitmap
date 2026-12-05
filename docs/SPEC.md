@@ -150,14 +150,30 @@ Filter, in this order:
 
 1. Drop a relation that carries `construction`, `proposed`, `disused`, `abandoned`,
    `planned` or `razed`.
-2. Drop a relation with fewer than 5 stop members.
+2. Drop a relation with fewer than 3 stop members. Three is the floor because a
+   terminal-to-terminal jeepney relation often lists only its two ends and one stop
+   between them, and that is still a usable ride.
 3. Drop a relation with neither name nor ref.
 4. Drop a ferry that is not operated by the Pasig River Ferry Service. This removes
    Manila to Coron and the 2GO multi port routes.
-5. Drop a route with fewer than 60 percent of its stops inside the metro box
-   `14.35,120.90,14.78,121.12`. That removes PITX to Lucena and similar.
-6. Keep both directions as separate routes, because a northbound bus does not carry
-   a southbound trip. Dedupe only for display and for alternatives, by family key.
+5. Drop a route with fewer than 60 percent of its stops inside the coverage box
+   `14.15,120.60,15.00,121.35`, which runs from Malolos to Calamba and from Naic to
+   Tanay. That removes PITX to Lucena and similar.
+6. Read every `route=bus`, `route=share_taxi`, `route=minibus`, `route=jeepney` and
+   `route=ferry` relation in one Overpass query and sort it with `adapterFor`, not
+   with one query per mode. A `route=bus` counts as a jeepney when it carries
+   `bus=share_taxi` or `vehicle=share_taxi`, or when its name or operator says
+   jeepney, e-jeep, dyip or tricycle. Tagging jeepneys as buses is how most of the
+   Philippines is mapped, and without this rule 181 of the 354 listed routes would
+   lose their colour.
+7. Fold two relations that run the same stops in opposite order within 200 m into one
+   route marked `bidirectional`, and prefer to keep the one whose name carries no
+   direction word. Then mark every remaining route bidirectional when its first and
+   last stop are more than 400 m apart, because a Metro Manila service that ends at a
+   different terminal runs back again. A loop that returns to its own first stop
+   stays one-way. Without the second half, every bus and jeepney could only be ridden
+   in the direction its relation happened to be drawn, which is why Boni to Market!
+   Market! used to come back as MRT-3 to Ayala and a bus.
 
 Stop handling:
 
@@ -183,12 +199,15 @@ Geometry:
   drop the route when fewer than two stops remain. Broken OSM way chains produce
   routes with 34 stops on a 6 point path.
 - Round coordinates to 5 decimals, about 1.1 m.
+- Drop a route whose joined geometry jumps more than 3 km between two nodes. The
+   distance across such a hole is fiction: PITX to Davao arrived as one 1265 km line
+   with 321 holes in it and 2 stops.
 
 Output `public/network.json`, with stops referenced by array index to keep it small,
 plus `counts` so the app can report what it loaded. `scripts/build-places.ts` writes
 `public/places.json` from OSM place nodes, malls, terminals, universities and
-hospitals: 2061 named places in 161 kB, that is 679 districts, 304 stations and
-terminals, and 1078 landmarks. A name shorter than three letters, or with fewer
+hospitals: 3837 named places in 297 kB, that is 1623 districts, 473 stations and
+terminals, and 1741 landmarks. A name shorter than three letters, or with fewer
 than two letters in it, is dropped, because OSM carries district nodes named `386`
 and `508`.
 
@@ -212,44 +231,80 @@ colours, the trip's boarding and alighting stops as labelled dots, and the centr
 pin while a point is being chosen. A rail stop gets a larger dot and a permanent
 label when another rail line has a stop within 500 m, which marks the three
 walkway links (206, 298 and 435 m) and leaves out Carriedo and Recto at 571 m and
-Baclaran and Taft Avenue at 866 m. Bus stops are not drawn, because 355 bus routes
-carry thousands of stops; the search reaches them.
+Baclaran and Taft Avenue at 866 m. Bus and jeepney stops are not drawn, because 181
+jeepney routes and 168 bus routes carry thousands of stops; the search reaches them.
+
+Routes mode lists every route the filters leave on, sorted by mode and then name,
+with a search box over ref, name and operator, forty rows at a time and a button for
+the next forty. Pressing a row selects the route and moves the map to the middle of
+it. The list is deduplicated by ref and name, so the two directions of one service
+are one entry and the count matches the chips.
+
+## Walking
+
+Walking legs are routed, not drawn as straight lines. `src/services/Footpath.ts`
+asks the FOSSGIS foot router at `routing.openstreetmap.de` for one leg at a time and
+caches the answer by rounded coordinates. `withFootpaths` replaces the leg's path,
+metres and seconds with the router's answer and re-adds the itinerary totals.
+
+It runs inside the plan command, after `planTrip`, so the itinerary that arrives in
+the model already carries real walks and no second message can race it. Two legs of
+the three itineraries resolve at a time. A failed or slow request leaves the
+straight leg in place.
+
+The order of the three itineraries still comes from straight-line walking, because
+the planner would otherwise need a router call for every candidate edge.
+Consequence, stated in the README: the ranking is approximate, the numbers on screen
+are not.
 
 ## Honesty limits
 
-- Walking legs are straight lines. There is no footpath network, so a walk through a
-  building is possible. The README must say so.
+- Walking legs are routed by a public router. When it is unreachable the leg falls
+  back to a straight line, and the app says nothing about the downgrade beyond the
+  number staying flat. The nearby-stop distances in a stop card are always straight
+  lines.
 - Times are estimates from one table.
 - OSM stop names are often missing, so some stops will read "Unnamed stop".
 - Ferry covers the Pasig River Ferry Service only.
 - A route is assumed in service because nothing in OSM says it stopped.
 
-## What the first full build showed
+## What the builds showed
 
-Built from 35 cached Overpass responses: 367 routes, 2592 stops, 359 kB.
+The first build read the metro box only: 367 routes, 2592 stops, 359 kB, and six
+jeepney routes. That was too thin. Boni to Market! Market!, the trip a rider takes
+as MRT-3 to Guadalupe and then the Lawton Avenue jeepney, came back as MRT-3 to
+Ayala and a bus, because the jeepney relation was tagged `route=bus` and was only
+read in one direction.
 
-| mode | routes | stop positions |
+The second build widened the box to the commuter belt, read every public transport
+route relation, classified jeepneys from `bus=share_taxi` and the operator name, and
+let every terminus-to-terminus route run both ways. 521 relations, 3140 stops, 522
+kB. The app lists 354 routes after a route and its twin direction share an entry.
+
+| mode | relations | stop positions |
 | --- | --- | --- |
-| bus | 355 | 7819 |
-| jeepney | 6 | 37 |
-| ferry | 3 | 24 |
+| jeepney | 287 | 5737 |
+| bus | 229 | 4231 |
 | rail | 3 | 51 |
+| ferry | 2 | 12 |
 
-2550 of 2561 used stops sit in one connected component, 99.6 percent. 489 relations
-were dropped: 371 with fewer than 5 stops, 86 mostly outside the metro box, and 32
-for the rest. 13 kept routes carry stops off their alignment, 92 carry geometry gaps
-and 143 carry a gap over 2000 m.
+3114 of 3140 used stops sit in one connected component, 99.2 percent. 434 relations
+were dropped: 339 with fewer than 3 stops, 67 mostly outside the box, 22 with fewer
+than two stops on their own alignment, 4 ferries for the wrong operator, and 2 for a
+hole in the geometry.
 
-Cubao to BGC is 52 minutes over 13.2 km: walk 220 m, MRT-3 Cubao to Ayala 9252 m,
-BGC Bus NR Ayala Terminal to The Fort 3305 m, walk 410 m. Its two alternatives ride
-the EDSA Carousel or a C-5 bus, and take 63 and 73 minutes.
+Boni to Market! Market! is 31 minutes over 5.2 km: MRT-3 Boni to Guadalupe 751 m,
+jeepney 280 Guadalupe Jeepney Terminal to Market Market 4068 m, walk 342 m.
 
 Three things the data does not carry:
 
 - Service hours. OSM names one BGC route "Night Route" and the planner cannot know
   it should not be offered at noon.
-- Jeepney coverage. Six routes, two of them e-tricycles tagged as jeepneys, and some
-  in Cavite rather than the metro core.
+- Jeepney coverage follows the mapping. `bus=share_taxi` and jeepney operator names
+  catch most of them, but a route tagged as a plain bus with a neutral name stays a
+  bus, and an unmapped barangay route is invisible.
+- One relation and no twin means the route is offered in both directions anyway.
+  Where the service really runs one way, the reverse ride is a guess.
 - Fares. Nothing in the model prices a trip, so every result is time and distance.
 
 ## Tests

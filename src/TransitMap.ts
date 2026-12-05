@@ -40,6 +40,7 @@ import { browserPort, locate, zoomForAccuracy } from "./Locate.ts"
 import { DrawTransitMap } from "./MapView.ts"
 import { PinSchema, RoleSchema, TabSchema, TransitMessage } from "./messages.ts"
 import type { Pin } from "./messages.ts"
+import { Footpath, withFootpaths } from "./services/Footpath.ts"
 import { Network, NetworkSource } from "./services/Network.ts"
 import { Gazetteer } from "./services/Places.ts"
 
@@ -51,6 +52,7 @@ type Leg = typeof LegSchema.Type
 
 const NETWORK_URL = new URL("network.json", document.baseURI).href
 const PLACES_URL = new URL("places.json", document.baseURI).href
+const FOOT_ROUTER = "https://routing.openstreetmap.de/routed-foot/route/v1/foot"
 
 const Located = Schema.Struct({
   lat: Schema.Number,
@@ -90,7 +92,8 @@ const Model = Schema.Struct({
   view: Schema.NullOr(Viewpoint),
   located: Schema.NullOr(Located),
   locating: Schema.Boolean,
-  notice: Schema.NullOr(Schema.String)
+  notice: Schema.NullOr(Schema.String),
+  routeLimit: Schema.Number
 })
 
 type Model = typeof Model.Type
@@ -141,13 +144,19 @@ export class PlanTrip extends Command.Service<PlanTrip>()("rail/PlanTrip", {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const network = yield* Network
+      const footpath = yield* Footpath
       return (request: PlanArgs) =>
         Effect.gen(function* () {
           const loaded = yield* network.load
           if (!loaded.ok) return TransitMessage.FailedPlan({ reason: loaded.reason })
           const result = planTrip(loaded.index, request)
+          const itineraries = yield* Effect.forEach(
+            result.itineraries,
+            (itinerary) => withFootpaths(footpath, itinerary),
+            { concurrency: 2 }
+          )
           return TransitMessage.SucceededPlan({
-            itineraries: result.itineraries,
+            itineraries,
             notes: result.notes
           })
         })
@@ -219,6 +228,7 @@ const plural = (count_: number, one: string, many: string): string =>
 const count = (value: number): string => value.toLocaleString("en-US")
 
 const RAIL_LINK_METRES = 500
+const ROUTE_PAGE = 40
 
 const railInterchanges = (
   stops: ReadonlyMap<string, Stop>,
@@ -298,6 +308,16 @@ const counts = (routes: ReadonlyArray<Route>): ReadonlyMap<RideMode, number> => 
   const table = new Map<RideMode, number>()
   for (const route of routes) table.set(route.mode, (table.get(route.mode) ?? 0) + 1)
   return table
+}
+
+const distinctRoutes = (routes: ReadonlyArray<Route>): ReadonlyArray<Route> => {
+  const seen = new Set<string>()
+  return routes.filter((route) => {
+    const key = `${route.ref ?? ""}|${route.name}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 const TransitDef = Html.component({
@@ -747,7 +767,7 @@ const TripPanel = TransitDef.fragment((h, model: Model, derived: Derived) => {
       h.p
         .class("hint")
         .children(
-          "Times are estimates from a per-mode speed table. Walking legs are straight lines, not footpaths."
+          "Times are estimates from a per-mode speed table. Walking legs follow OpenStreetMap footpaths when the walking router answers."
         )
     )
 })
@@ -779,7 +799,7 @@ const LocationStatus = TransitDef.fragment(
 
 const ExplorePanel = TransitDef.fragment((h, model: Model, derived: Derived) => {
   const selected = model.selected === null ? null : derived.stopById.get(model.selected) ?? null
-  const serving = selected === null ? [] : routesAtStop(model.routes, selected.id)
+  const serving = selected === null ? [] : distinctRoutes(routesAtStop(model.routes, selected.id))
   const stepRoute = model.stepRoute === null ? null : derived.routeById.get(model.stepRoute) ?? null
   const links =
     selected === null
@@ -851,6 +871,75 @@ const TripTab = TransitDef.fragment((h, model: Model, derived: Derived) => {
     )
 })
 
+const RouteRow = TransitDef.fragment((h, route: Route) =>
+  h.li.children(
+    h.button
+      .class("route-row")
+      .on("click", TransitMessage.ChoseRoute({ routeId: route.id }))
+      .children(
+        h.span.class("route-swatch").style({ backgroundColor: route.colour }).children(""),
+        h.span.class("route-row-name").children(routeLabel(route)),
+        h.span
+          .class("route-row-meta")
+          .children(`${MODES[route.mode].label} · ${plural(route.stops.length, "stop", "stops")}`)
+      )
+  )
+)
+
+const routeSorts = (a: Route, b: Route): number =>
+  RIDE_MODES.indexOf(a.mode) - RIDE_MODES.indexOf(b.mode) || routeLabel(a).localeCompare(routeLabel(b))
+
+const routeMatches = (route: Route, needle: string): boolean => {
+  if (needle.length === 0) return true
+  const text = `${route.ref ?? ""} ${route.name} ${route.operator ?? ""}`.toLowerCase()
+  return text.includes(needle)
+}
+
+const RoutesPanel = TransitDef.fragment((h, model: Model) => {
+  const needle = model.search.trim().toLowerCase()
+  const routes = distinctRoutes(
+    model.routes
+      .filter((route) => !model.hiddenModes.includes(route.mode))
+      .filter((route) => routeMatches(route, needle))
+  )
+    .slice()
+    .sort(routeSorts)
+  const shown = routes.slice(0, model.routeLimit)
+  const rest = routes.length - shown.length
+  return h.section
+    .class("stations")
+    .children(
+      h.div
+        .class("search")
+        .children(
+          h.label.class("field-label").attr("for", "route-search").children("Find a route"),
+          h.input
+            .class("search-input")
+            .attr("id", "route-search")
+            .attr("type", "search")
+            .attr("placeholder", "Carousel, Guadalupe, 280…")
+            .attr("autocomplete", "off")
+            .value(model.search)
+            .on("input", ({ value }) => TransitMessage.UpdatedSearch({ value }))
+        ),
+      h.h2.class("section-title").children(`All routes (${count(routes.length)})`),
+      routes.length === 0
+        ? h.p.class("hint").children("No route matches that search with the modes you have on.")
+        : h.ol.class("route-list").children(shown.map((route) => RouteRow(h, route))),
+      rest > 0 &&
+        h.button
+          .class("action")
+          .on("click", TransitMessage.ShowedMoreRoutes())
+          .children(`Show ${count(Math.min(ROUTE_PAGE, rest))} more`)
+    )
+})
+
+const PanelFor = TransitDef.fragment((h, model: Model, derived: Derived) => {
+  if (model.tab === "trip") return TripTab(h, model, derived)
+  if (model.tab === "routes") return RoutesPanel(h, model)
+  return ExplorePanel(h, model, derived)
+})
+
 const Layers = Layer.mergeAll(
   LoadNetwork.layer,
   PlanTrip.layer,
@@ -860,7 +949,8 @@ const Layers = Layer.mergeAll(
   Layer.provide(
     Layer.mergeAll(
       Network.layer.pipe(Layer.provide(NetworkSource.fromUrl(NETWORK_URL))),
-      Gazetteer.fromUrl(PLACES_URL)
+      Gazetteer.fromUrl(PLACES_URL),
+      Footpath.fromUrl(FOOT_ROUTER)
     )
   )
 )
@@ -893,7 +983,8 @@ export const TransitMap = TransitDef.make({
       view: null,
       located: null,
       locating: false,
-      notice: null
+      notice: null,
+      routeLimit: ROUTE_PAGE
     }).run(LoadNetwork.make()),
   update: {
     LoadedNetwork: ($, { stops, routes, places }) =>
@@ -911,7 +1002,8 @@ export const TransitMap = TransitDef.make({
         openLegs: null
       }),
     ToggledTheme: ($) => $.evolve({ theme: nextTheme($.model.theme) }),
-    SwitchedTab: ($, { tab }) => $.evolve({ tab, editing: null, search: "" }),
+    SwitchedTab: ($, { tab }) =>
+      $.evolve({ tab, editing: null, search: "", routeLimit: ROUTE_PAGE }),
     ClickedStop: ($, { id }) => {
       const stop = $.model.stops.find((entry) => entry.id === id) ?? null
       const route = $.model.routes.find((entry) =>
@@ -944,11 +1036,25 @@ export const TransitMap = TransitDef.make({
         $.model.selected !== null &&
         route.stops.some((stop) => stop.stopId === $.model.selected)
       const first = route.stops[0]
-      if (onRoute || first === undefined) return $.evolve({ stepRoute: routeId })
-      return $.evolve({ stepRoute: routeId, selected: first.stopId })
+      if (onRoute || first === undefined) return $.evolve({ stepRoute: routeId, tab: "explore" })
+      const byId = new Map($.model.stops.map((stop) => [stop.id, stop]))
+      const head = byId.get(first.stopId)
+      const lastStop = route.stops[route.stops.length - 1]
+      const tail = lastStop === undefined ? undefined : byId.get(lastStop.stopId)
+      const view =
+        head === undefined || tail === undefined
+          ? undefined
+          : { lat: (head.lat + tail.lat) / 2, lng: (head.lng + tail.lng) / 2, zoom: 13 }
+      return $.evolve({
+        stepRoute: routeId,
+        selected: first.stopId,
+        tab: "explore",
+        ...(view === undefined ? {} : { view })
+      })
     },
+    ShowedMoreRoutes: ($) => $.evolve({ routeLimit: $.model.routeLimit + ROUTE_PAGE }),
     RequestedClearSelection: ($) => $.evolve({ selected: null, stepRoute: null }),
-    UpdatedSearch: ($, { value }) => $.evolve({ search: value }),
+    UpdatedSearch: ($, { value }) => $.evolve({ search: value, routeLimit: ROUTE_PAGE }),
     StartedEditing: ($, { role }) => $.evolve({ editing: role, search: "", picking: null }),
     CancelledEditing: ($) => $.evolve({ editing: null, search: "" }),
     ChosePlace: ($, { role, place }) => {
@@ -1065,8 +1171,9 @@ export const TransitMap = TransitDef.make({
   },
   view: (h, model) => {
     const derived = derive(model)
-    const table = counts(model.routes)
-    const visible = model.routes.filter((route) => !model.hiddenModes.includes(route.mode))
+    const allRoutes = distinctRoutes(model.routes)
+    const table = counts(allRoutes)
+    const visible = allRoutes.filter((route) => !model.hiddenModes.includes(route.mode))
     const selected = model.selected === null ? null : derived.stopById.get(model.selected) ?? null
     const selectedRoute = selected === null ? null : routesAtStop(model.routes, selected.id)[0] ?? null
     const itinerary = model.chosen === null ? null : model.itineraries[model.chosen] ?? null
@@ -1090,7 +1197,7 @@ export const TransitMap = TransitDef.make({
       }
     >()
     for (const route of visible) {
-      if (route.mode === "bus") continue
+      if (route.mode === "bus" || route.mode === "jeepney") continue
       for (const routeStop of route.stops) {
         if (dots.has(routeStop.stopId)) continue
         const stop = derived.stopById.get(routeStop.stopId)
@@ -1210,11 +1317,15 @@ export const TransitMap = TransitDef.make({
                   .class("tab")
                   .attr("aria-pressed", aria(model.tab === "trip"))
                   .on("click", TransitMessage.SwitchedTab({ tab: "trip" }))
-                  .children("Trip")
+                  .children("Trip"),
+                h.button
+                  .class("tab")
+                  .attr("aria-pressed", aria(model.tab === "routes"))
+                  .on("click", TransitMessage.SwitchedTab({ tab: "routes" }))
+                  .children("Routes")
               ),
             ModeChips(h, model, table),
-            model.loaded === "ready" &&
-              (model.tab === "explore" ? ExplorePanel(h, model, derived) : TripTab(h, model, derived)),
+            model.loaded === "ready" && PanelFor(h, model, derived),
             h.div
               .class("actions")
               .children(
@@ -1233,7 +1344,7 @@ export const TransitMap = TransitDef.make({
             h.footer
               .class("sources")
               .children(
-                "Network from OpenStreetMap. Rail facts from Wikipedia. Walk links are straight-line and capped at 600 m."
+                "Network from OpenStreetMap. Rail facts from Wikipedia. Walking legs come from OpenStreetMap's foot router; nearby-stop links stay straight-line and capped at 600 m."
               )
           )
       )

@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { adapterFor, isGeometryRelation, isOsmRelation, SEA_ADAPTERS, STOP_ROLES } from "./adapters.ts"
+import { adapterFor, discoveryQuery, isGeometryRelation, isOsmRelation, STOP_ROLES } from "./adapters.ts"
 import type { DraftRoute, DraftStop, OsmRelation } from "./adapters.ts"
 import { joinWays, simplifyPath, cumulativeMetres, projectOntoPath } from "./geometry.ts"
 import { ask, bboxClause, METRO } from "./osm.ts"
@@ -11,8 +11,9 @@ import { metresBetween } from "../src/domain/geo.ts"
 
 const SIMPLIFY_METRES = 20
 const STOP_GAP_METRES = 300
+const MAX_GAP_METRES = 3000
 const CLUSTER_METRES = 40
-const MIN_STOPS = 5
+const MIN_STOPS = 3
 const MIN_METRO_SHARE = 0.6
 const WALK_LINK_METRES = 600
 const CHUNK = 40
@@ -260,6 +261,63 @@ const railDrafts = async (clusters: StopClusters): Promise<{ drafts: Array<Draft
   return { drafts, dropped: [] }
 }
 
+const REVERSE_TOLERANCE_METRES = 200
+const BOTH_WAYS_METRES = 400
+
+const gapBetween = (left: DraftStop, right: DraftStop): number =>
+  metresBetween(left.lat, left.lng, right.lat, right.lng)
+
+const isReversePair = (left: DraftRoute, right: DraftRoute): boolean => {
+  if (left.stops.length === 0 || left.stops.length !== right.stops.length) return false
+  const leftFirst = left.stops[0]
+  const leftLast = left.stops[left.stops.length - 1]
+  const rightFirst = right.stops[0]
+  const rightLast = right.stops[right.stops.length - 1]
+  if (leftFirst === undefined || leftLast === undefined) return false
+  if (rightFirst === undefined || rightLast === undefined) return false
+  if (gapBetween(leftFirst, rightLast) > REVERSE_TOLERANCE_METRES) return false
+  if (gapBetween(leftLast, rightFirst) > REVERSE_TOLERANCE_METRES) return false
+  for (let index = 0; index < left.stops.length; index++) {
+    const a = left.stops[index]
+    const b = right.stops[right.stops.length - 1 - index]
+    if (a === undefined || b === undefined) return false
+    if (gapBetween(a, b) > REVERSE_TOLERANCE_METRES) return false
+  }
+  return true
+}
+
+const returnsOnItself = (draft: DraftRoute): boolean => {
+  const first = draft.stops[0]
+  const last = draft.stops[draft.stops.length - 1]
+  if (first === undefined || last === undefined) return true
+  return gapBetween(first, last) < BOTH_WAYS_METRES
+}
+
+const DIRECTION_WORD = /(north|south|east|west)bound|inbound|outbound/i
+
+const foldReverseDirections = (drafts: ReadonlyArray<DraftRoute>): ReadonlyArray<DraftRoute> => {
+  const folded = new Set<DraftRoute>()
+  for (const draft of drafts) {
+    if (draft.mode === "rail" || folded.has(draft) || returnsOnItself(draft)) continue
+    const twin = drafts.find(
+      (other) =>
+        other !== draft &&
+        other.mode === draft.mode &&
+        !folded.has(other) &&
+        !returnsOnItself(other) &&
+        isReversePair(draft, other)
+    )
+    if (twin === undefined) continue
+    if (DIRECTION_WORD.test(draft.name) && !DIRECTION_WORD.test(twin.name)) {
+      folded.add(draft)
+      continue
+    }
+    draft.flags.push(`reverse of ${twin.relationId} folded`)
+    folded.add(twin)
+  }
+  return drafts.filter((draft) => !folded.has(draft))
+}
+
 interface AuditRow {
   readonly mode: string
   readonly ref: string
@@ -298,30 +356,28 @@ const main = async () => {
   const clusters = new StopClusters()
   const dropped: Array<string> = []
 
-  console.log(`[discovering] ${SEA_ADAPTERS.map((adapter) => adapter.mode).join(", ")}`)
+  console.log(`[discovering] public transport routes inside the coverage box`)
   const candidates = new Map<number, { relation: OsmRelation; mode: RideMode; colour: string }>()
-  for (const adapter of SEA_ADAPTERS) {
-    const { elements } = await ask(
-      `[out:json][timeout:240];${adapter.query}(${bboxClause(METRO)});out tags;`,
-      { label: adapter.mode }
-    )
-    let claimed = 0
-    let excluded = 0
-    for (const element of elements) {
-      if (!isOsmRelation(element)) continue
-      if (!adapter.claims(element)) continue
-      const reason = adapter.exclude(element)
-      if (reason !== null) {
-        excluded++
-        dropped.push(`${adapter.mode} ${element.id}: ${reason}`)
-        continue
-      }
-      if (candidates.has(element.id)) continue
-      candidates.set(element.id, { relation: element, mode: adapter.mode, colour: adapter.colour })
-      claimed++
+  const { elements } = await ask(discoveryQuery(bboxClause(METRO)), { label: "routes" })
+  let rejected = 0
+  for (const element of elements) {
+    if (!isOsmRelation(element)) continue
+    const adapter = adapterFor(element)
+    if (adapter === null) continue
+    const reason = adapter.exclude(element)
+    if (reason !== null) {
+      rejected++
+      dropped.push(`${adapter.mode} ${element.id}: ${reason}`)
+      continue
     }
-    console.log(`  ${adapter.mode}: ${claimed} kept, ${excluded} excluded before geometry`)
+    candidates.set(element.id, { relation: element, mode: adapter.mode, colour: adapter.colour })
   }
+  const perMode = new Map<RideMode, number>()
+  for (const candidate of candidates.values()) {
+    perMode.set(candidate.mode, (perMode.get(candidate.mode) ?? 0) + 1)
+  }
+  const split = [...perMode].map(([mode, count]) => `${mode} ${count}`).join(", ")
+  console.log(`  ${candidates.size} route relations (${split}), ${rejected} excluded before geometry`)
 
   const ids = [...candidates.keys()].sort((a, b) => a - b)
   const chunks: Array<ReadonlyArray<number>> = []
@@ -399,6 +455,9 @@ const main = async () => {
     drafts.push(result.draft)
   }
 
+  const liveDrafts = foldReverseDirections(drafts)
+  console.log(`[directions] ${drafts.length - liveDrafts.length} reverse direction(s) folded into both-way routes`)
+
   const stopWords = new Map<number, number>()
   const encodedRoutes: Array<{
     id: string
@@ -414,7 +473,7 @@ const main = async () => {
   const audit: Array<AuditRow> = []
   const links: Array<readonly [number, number]> = []
 
-  for (const draft of drafts) {
+  for (const draft of liveDrafts) {
     const path = simplifyPath(draft.path, SIMPLIFY_METRES)
     if (path.length < 2) {
       dropped.push(`${draft.mode} ${draft.relationId}: vanished under simplification`)
@@ -446,6 +505,22 @@ const main = async () => {
     for (let index = 1; index < positions.length; index++) {
       links.push([positions[index - 1].stop, positions[index].stop] as const)
     }
+    let maxGap = 0
+    for (let index = 1; index < draft.path.length; index++) {
+      maxGap = Math.max(
+        maxGap,
+        metresBetween(
+          draft.path[index - 1][0],
+          draft.path[index - 1][1],
+          draft.path[index][0],
+          draft.path[index][1]
+        )
+      )
+    }
+    if (maxGap > MAX_GAP_METRES) {
+      dropped.push(`${draft.mode} ${draft.relationId}: a ${Math.round(maxGap)} m hole in the geometry`)
+      continue
+    }
     const routeId = draft.mode === "rail" ? `rail:${draft.ref}` : `${draft.mode}:${draft.relationId}`
     encodedRoutes.push({
       id: routeId,
@@ -454,18 +529,11 @@ const main = async () => {
       ref: draft.ref,
       operator: draft.operator,
       colour: draft.colour,
-      bidirectional: draft.mode === "rail",
+      bidirectional: draft.mode === "rail" || !returnsOnItself(draft),
       stops: positions,
       path
     })
     const km = along[along.length - 1] / 1000
-    let maxGap = 0
-    for (let index = 1; index < path.length; index++) {
-      maxGap = Math.max(
-        maxGap,
-        metresBetween(path[index - 1][0], path[index - 1][1], path[index][0], path[index][1])
-      )
-    }
     const flags = [...draft.flags]
     if (offAlignment > 0) flags.push(`${offAlignment} stops off the alignment`)
     if (km > 40) flags.push("very long")

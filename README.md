@@ -1,8 +1,8 @@
 # Metro Manila transit map and trip planner
 
-A map of the transit that carries passengers in Metro Manila today. It shows 367 routes and 2592 stops from OpenStreetMap: rail, bus, jeepney, and ferry. Walk legs are computed. A trip planner returns up to three ways to travel between two points.
+A map of the transit that carries passengers in and around Metro Manila. It shows 354 routes and 3195 stops from OpenStreetMap: rail, bus, jeepney, and ferry. Walking legs follow OpenStreetMap footpaths. A trip planner returns up to three ways to travel between two points.
 
-Explore mode has what the rail map had: mode filters with route counts, a stop search, a stop card with the routes that serve it, and Previous and Next to step along a route. Trip mode adds From and To points, up to five stops, a map pin for fine tuning, and three itineraries.
+Explore mode has what the rail map had: mode filters with route counts, a stop search, a stop card with the routes that serve it, and Previous and Next to step along a route. Trip mode adds From and To points, up to five stops, a map pin for fine tuning, and three itineraries. Routes mode lists every route in the network and draws the one you press.
 
 PNR Metro Commuter is not on this map. It stopped on 28 March 2024 for NSCR construction. Routes under construction are also not on this map.
 
@@ -29,7 +29,7 @@ PNR Metro Commuter is not on this map. It stopped on 28 March 2024 for NSCR cons
 
 ## Test and build
 
-- `pnpm test` runs the property tests. They use fast-check and cover the wire format, the stop positions along a path, the planner, the place search, and the location retry.
+- `pnpm test` runs the property tests. They use fast-check and cover the wire format, the stop positions along a path, the planner, the place search, the walking router decoder, and the location retry.
 - `pnpm build` type-checks the code and writes `dist/`.
 
 ## Refresh the data
@@ -43,9 +43,15 @@ The app reads two files that the repository stores. Both scripts cache their Ove
 
 `node scripts/fetch-network.ts` writes the rail geometry to `src/data/osm-network.json` first. It takes the track ways only, trims each line to its terminals, and checks the station count, the length, and the distance of each station from the track. If a check fails, it writes no file. The rail metadata is in `src/data/station-meta.json`: the opening year and the structure of each station, from Wikipedia.
 
-`scripts/build-network.ts` then collects every route in the metro box: `route=train`, `route=bus`, `route=share_taxi`, and `route=ferry`. It drops a relation that is under construction, has fewer than five stops, has no name and no ref, or keeps less than 60 percent of its stops in the box. It also drops a ferry that is not operated by the Pasig River Ferry Service. It clusters stops within 40 m, stores the distance of each stop along the unsimplified path in metres, and drops a stop more than 300 m off its alignment. The run prints an audit table to `docs/network-audit.md`.
+`scripts/build-network.ts` then collects every public transport route in the coverage box, which reaches from Malolos and San Jose del Monte in the north to Calamba and Los Baños in the south, and from Naic and Ternate in the west to Tanay in the east. It reads `route=bus`, `route=share_taxi`, and `route=ferry`. A relation comes in when it is not under construction, carries at least three stops, and keeps at least 60 percent of those stops in the box. A ferry must be run by the Pasig River Ferry Service. A route whose geometry jumps more than 3 km between two nodes is dropped, because the distance across that hole would be fiction.
 
-The last full build made 367 routes and 2592 stops in 359 kB, from 35 cached Overpass responses. It dropped 489 relations, mostly for having fewer than five stops.
+A route relation tagged `route=bus` counts as a jeepney when it carries `bus=share_taxi` or names a jeepney operator. That is how OpenStreetMap mappers in the Philippines tag most jeepneys, and it is why the app lists 181 jeepney routes where the first build found six.
+
+Two relations that run the same stops in opposite directions fold into one route that runs both ways. Every other route whose two ends are more than 400 m apart is offered in both directions too, even when only one relation exists, because a route that starts at one terminal and ends at another runs back again. A loop that returns to its own first stop stays one-way.
+
+The build clusters stops within 40 m, stores the distance of each stop along the unsimplified path in metres, and drops a stop more than 300 m off its alignment. The run prints an audit table to `docs/network-audit.md`.
+
+The last full build made 521 route relations and 3195 stops in 522 kB. The app shows 354 routes, because a route and its twin direction share a name and a ref. It dropped 434 relations: 339 for having fewer than three stops, 67 for sitting mostly outside the box, 22 for having fewer than two stops on their own alignment, 4 ferries for the wrong operator, and 2 for a hole in the geometry.
 
 ## Data sources
 
@@ -65,7 +71,7 @@ The app uses Effect UI, not React. A component holds a Model. Messages change th
 - `src/domain/planner.ts` holds the trip planner.
 - `src/domain/places.ts` holds the place search and the nearest place.
 - `src/domain/modes.ts` holds one entry per mode: label, colour, speed, dwell, and boarding wait. A new mode is one entry here plus one adapter in `scripts/adapters.ts`.
-- `src/services/Network.ts` fetches and decodes the network once, builds the index, and caches it. `src/services/Places.ts` does the same for the gazetteer.
+- `src/services/Network.ts` fetches and decodes the network once, builds the index, and caches it. `src/services/Places.ts` does the same for the gazetteer. `src/services/Footpath.ts` asks the walking router for one leg at a time and caches each answer by rounded coordinates.
 - `src/Locate.ts` holds the browser location request, its retry, and the message for each error code.
 - `src/main.ts` mounts the component into `#app`.
 
@@ -94,8 +100,9 @@ Every number in that table is an estimate. They live in `src/domain/modes.ts` so
 3. With stops in the trip, it tries every order that keeps From first and To last.
 4. It runs again three times, each time penalising the routes already used, so the three itineraries ride different routes. It drops any itinerary that repeats a ride sequence.
 5. It offers a walk-only trip only when the straight-line walk is 3 km or less.
+6. Once it has the itineraries, it asks the walking router for the path of every walking leg and re-times that leg with the router's distance and duration. The order of the three options still comes from straight-line walks, because that is the only version every option can be compared on without a hundred requests.
 
-Cubao to Bonifacio Global City is 53 minutes over 13.3 km: walk 255 m, MRT-3 from Araneta Center–Cubao to Ayala (9.3 km), the BGC bus from Ayala Terminal to The Fort (3.3 km), walk 442 m. The other two itineraries ride the EDSA Carousel or a C-5 bus and take 67 and 73 minutes.
+Boni to Market! Market! is 31 minutes over 5.2 km: MRT-3 from Boni to Guadalupe (751 m), jeepney 280 from Guadalupe Jeepney Terminal to Market Market (4.1 km), then a 342 m walk through Bonifacio Global City. The walk follows the streets, which a straight line from the stop would not.
 
 ## Explore mode
 
@@ -111,6 +118,12 @@ Rail stops that sit within 500 m of a stop on another rail line get a larger dot
 - **Drag the map** with the crosshair on screen. The panel names the nearest place and the nearest stop with its distance. Press **Use this point** to take it.
 - Press **Add a stop** to add up to five stops. Press the small cross on a chip to remove one.
 - Press **Plan trip**. Three rows give the time, the distance, the boarding count, and the modes. Press a row to draw it on the map, and **Show legs** to open the legs.
+
+## Routes mode
+
+Press **Routes** to list every route the mode filters leave on: rail first, then bus, jeepney, and ferry, with the names in order inside each mode. The box above the list searches a ref, a name, or an operator. Press a row to select the route and to move the map to the middle of the line. Forty rows show at a time, and **Show more** adds forty.
+
+The list holds 354 routes: 3 rail, 168 bus, 181 jeepney, and 2 ferry. A route that runs both ways appears once. Two relations that carry the same ref and name in opposite directions are one entry, and so are the two directions of a route that shares its stops.
 
 ## Locate me
 
@@ -131,12 +144,15 @@ A timeout is retried once with a longer limit. A pending permission is not retri
 ## Known limits
 
 - Times are estimates from one table. Nothing here knows a timetable.
-- Walking legs are straight lines. There is no footpath network, so a walk through a building is possible.
+- Walking legs come from the foot router run by FOSSGIS at `routing.openstreetmap.de`. When that service is down, slow, or rate-limits the page, the leg falls back to a straight line and the app keeps the flat estimate.
+- The nearby-stop distances in a stop card are still straight lines, capped at 600 m. Only the walking legs of a trip go through the router.
+- A route with only one relation in OpenStreetMap is offered in both directions. Where the real service runs one way, the reverse ride is a guess.
 - Nothing in the data says when a route runs. OpenStreetMap names one BGC route "Night Route" and the planner cannot know it should not be offered at noon.
-- Jeepney coverage is thin: six routes, two of them electric tricycles tagged as jeepneys, and some in Cavite rather than the metro core.
+- Jeepney coverage is as good as the mapping. 181 jeepney routes beats the six this app showed before, but a barangay route that nobody has mapped stays invisible, and OpenStreetMap still tags some jeepneys as plain buses.
+- A few long-distance coaches reach the edges of the box, so a route can be 100 km long with three stops on it.
 - Fares are not modelled, so a trip has time and distance only.
 - OpenStreetMap stop names are often missing, so some stops read "Unnamed stop". Some names repeat, because the same stop is mapped twice.
-- Bus stops are not drawn as dots. Use the search.
+- Bus and jeepney stops are not drawn as dots. Use the search, or pick the route in Routes mode. A dot on the map is a rail or ferry stop.
 - A stop dot on the map is not reachable with the keyboard. The search box and Previous and Next give a keyboard path to any stop on a route.
 - A stop dot is about 10 px wide, which is small for a thumb.
 - The app reads the reduced-motion setting once, when the map starts.

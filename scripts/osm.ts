@@ -16,7 +16,7 @@ export interface Bbox {
   readonly east: number
 }
 
-export const METRO: Bbox = { south: 14.35, west: 120.9, north: 14.78, east: 121.12 }
+export const METRO: Bbox = { south: 14.15, west: 120.6, north: 15.0, east: 121.35 }
 
 export const bboxClause = (box: Bbox): string => `${box.south},${box.west},${box.north},${box.east}`
 

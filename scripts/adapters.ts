@@ -42,7 +42,6 @@ export interface Adapter {
   readonly mode: RideMode
   readonly colour: string
   readonly summary: string
-  readonly query: string
   readonly claims: (relation: OsmRelation) => boolean
   readonly exclude: (relation: OsmRelation) => Exclusion
   readonly label: (relation: OsmRelation) => {
@@ -51,6 +50,11 @@ export interface Adapter {
     readonly operator: string | null
   }
 }
+
+const ROUTE_VALUES = "^(bus|share_taxi|minibus|jeepney|ferry)$"
+
+export const discoveryQuery = (box: string): string =>
+  `[out:json][timeout:300];relation["type"="route"]["route"~"${ROUTE_VALUES}"](${box});out tags;`
 
 const tag = (relation: OsmRelation, key: string): string | null => {
   const value = relation.tags[key]
@@ -78,33 +82,31 @@ const labelled = (relation: OsmRelation): { name: string; ref: string | null; op
   operator: tag(relation, "operator")
 })
 
-const JEEPNEY_NAME = /jeep|e-?jeep|modern jeep/i
+const JEEPNEY_WORDS = /jeep|e-?jeep|dyip|tricycle|e-?trike/i
+
+const saysJeepney = (relation: OsmRelation): boolean => {
+  if (JEEPNEY_WORDS.test(tag(relation, "name") ?? "")) return true
+  if (JEEPNEY_WORDS.test(tag(relation, "operator") ?? "")) return true
+  return tag(relation, "bus") === "share_taxi" || tag(relation, "vehicle") === "share_taxi"
+}
 
 export const bus: Adapter = {
   mode: "bus",
   colour: "#c2410c",
   summary: "route=bus",
-  query: `relation["type"="route"]["route"="bus"]`,
   claims: (relation) => tag(relation, "route") === "bus",
-  exclude: (relation) => {
-    const status = statusExclusion(relation)
-    if (status !== null) return status
-    if (tag(relation, "route_master") !== null) return null
-    if (JEEPNEY_NAME.test(tag(relation, "name") ?? "")) return "name says jeepney"
-    return null
-  },
+  exclude: statusExclusion,
   label: labelled
 }
 
 export const jeepney: Adapter = {
   mode: "jeepney",
   colour: "#ca8a04",
-  summary: "route=share_taxi, plus route=bus named jeepney",
-  query: `relation["type"="route"]["route"~"^(share_taxi|bus)$"]`,
+  summary: "route=share_taxi, route=minibus, or a route=bus marked as a shared taxi or run by a jeepney operator",
   claims: (relation) => {
     const route = tag(relation, "route")
-    if (route === "share_taxi") return true
-    return route === "bus" && JEEPNEY_NAME.test(tag(relation, "name") ?? "")
+    if (route === "share_taxi" || route === "minibus" || route === "jeepney") return true
+    return route === "bus" && saysJeepney(relation)
   },
   exclude: statusExclusion,
   label: labelled
@@ -114,7 +116,6 @@ export const ferry: Adapter = {
   mode: "ferry",
   colour: "#0f766e",
   summary: "route=ferry operated by the Pasig River Ferry Service",
-  query: `relation["type"="route"]["route"="ferry"]`,
   claims: (relation) => tag(relation, "route") === "ferry",
   exclude: (relation) => {
     const status = statusExclusion(relation)

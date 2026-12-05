@@ -326,6 +326,7 @@ export const DrawTransitMap = Mount.makeStream(
         const pinLayer = L.layerGroup().addTo(map)
         let tiles: L.TileLayer | null = null
         let previous: MapArgs | null = null
+        let framed = false
         let drawnNetwork = ""
         let drawnTrip = ""
 
@@ -378,11 +379,16 @@ export const DrawTransitMap = Mount.makeStream(
           if (tiles === null) {
             tiles = L.tileLayer(TILE_URL, { attribution: ATTRIBUTION, maxZoom: 19 }).addTo(map)
           }
-          if (previous === null) {
+          if (!framed && args.routes.length > 0) {
+            const rail = args.routes.filter((route) => route.mode === "rail")
+            const opening = rail.length > 0 ? rail : args.routes
             const bounds = L.latLngBounds(
-              args.routes.flatMap((route) => pointsOf(route.path).map((point) => L.latLng(point)))
+              opening.flatMap((route) => pointsOf(route.path).map((point) => L.latLng(point)))
             )
-            if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28] })
+            if (bounds.isValid()) {
+              map.fitBounds(bounds, { padding: [28, 28] })
+              framed = true
+            }
           }
           if (previous !== null && args.legs.length > 0 && legsKey(args) !== legsKey(previous)) {
             const trip = boundsOf(args)
