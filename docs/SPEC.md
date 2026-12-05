@@ -167,8 +167,6 @@ Stop handling:
   within 60 m, then the route's `from` or `to` tag at a terminal, then
   "Unnamed stop".
 - Cluster stops within 40 m into one `Stop`. Union find over the members.
-- The three known rail walkway links keep their "interchange" label from the small
-  list already in `Network.ts`. Everything else is a distance transfer.
 
 Geometry:
 
@@ -187,9 +185,12 @@ Geometry:
 - Round coordinates to 5 decimals, about 1.1 m.
 
 Output `public/network.json`, with stops referenced by array index to keep it small,
-plus `counts` so the app can report what it loaded. Output `public/places.json` from
-OSM place nodes, malls, terminals, universities and hospitals. The gazetteer is not
-built yet.
+plus `counts` so the app can report what it loaded. `scripts/build-places.ts` writes
+`public/places.json` from OSM place nodes, malls, terminals, universities and
+hospitals: 2061 named places in 161 kB, that is 679 districts, 304 stations and
+terminals, and 1078 landmarks. A name shorter than three letters, or with fewer
+than two letters in it, is dropped, because OSM carries district nodes named `386`
+and `508`.
 
 `docs/network-audit.md` is generated too: one row per kept route with mode, ref,
 name, operator, stop count, kilometres, and flags for long routes, missing names
@@ -208,7 +209,11 @@ distance and boarding count, and expandable legs.
 
 The map draws the enabled network faint, the chosen itinerary solid with its mode
 colours, the trip's boarding and alighting stops as labelled dots, and the centre
-pin while a point is being chosen.
+pin while a point is being chosen. A rail stop gets a larger dot and a permanent
+label when another rail line has a stop within 500 m, which marks the three
+walkway links (206, 298 and 435 m) and leaves out Carriedo and Recto at 571 m and
+Baclaran and Taft Avenue at 866 m. Bus stops are not drawn, because 355 bus routes
+carry thousands of stops; the search reaches them.
 
 ## Honesty limits
 
@@ -273,6 +278,25 @@ legs, confirm the route is drawn and the console is clean.
 2. Five modes from OSM: fetch script, network.json, places.json, audit table.
 3. Trip mode: search, centre pin, waypoints, three itineraries, map drawing.
 4. README and SPEC updated with measured numbers.
+
+Stages 1 to 3 are done. What the app is wired to, as of the commit that follows:
+
+- One data path. `src/RailMap.ts`, `src/Network.ts`, `src/Navigation.ts` and their
+  tests are gone. `src/TransitMap.ts` and `src/MapView.ts` read `public/network.json`
+  through the `Network` service and `public/places.json` through `Gazetteer`.
+- Four commands, each a `Command.Service` with its own message: `LoadNetwork`,
+  `PlanTrip`, `ResolvePin`, `Locate`. The component provides their Layers itself.
+- The browser check proves the flow: Cubao to Bonifacio Global City returns 53, 67
+  and 73 minutes; the legs read walk 255 m, MRT-3 9.3 km, BGC bus 3.3 km, walk
+  442 m; the map frames the chosen itinerary; the console is clean at 1440x900 and
+  390x844, in both themes. The map pin resolved "Santa Mesa" with the nearest stop
+  316 m away.
+- Two defects were found and fixed in this pass. Stop positions stored a vertex
+  index, so 3485 of 8135 stop positions measured zero or a wrong distance between
+  neighbouring stops; positions are metres along the path now, and 1 duplicate
+  remains. Rail labels were permanent for every station that shared a name with a
+  bus stop, so the map showed about 50 labels at zoom 11; the rule is another rail
+  line within 500 m, which shows 6.
 
 ## Risks
 

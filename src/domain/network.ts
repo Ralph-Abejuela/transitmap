@@ -126,6 +126,19 @@ export const nearestStops = (
   return found.slice(0, limit)
 }
 
+export const nearestStopAt = (
+  stops: ReadonlyArray<Stop>,
+  lat: number,
+  lng: number
+): { readonly stop: Stop; readonly metres: number } | null => {
+  let best: { stop: Stop; metres: number } | null = null
+  for (const stop of stops) {
+    const metres = metresBetween(lat, lng, stop.lat, stop.lng)
+    if (best === null || metres < best.metres) best = { stop, metres }
+  }
+  return best
+}
+
 const fold = (value: string): string =>
   value
     .normalize("NFD")
@@ -133,14 +146,14 @@ const fold = (value: string): string =>
     .toLowerCase()
 
 export const searchStops = (
-  index: NetworkIndex,
+  stops: ReadonlyArray<Stop>,
   query: string,
   limit = 8
 ): ReadonlyArray<Stop> => {
   const trimmed = fold(query.trim())
   if (trimmed.length < MIN_SEARCH_CHARS) return []
   const scored: Array<{ readonly stop: Stop; readonly rank: number }> = []
-  for (const stop of index.stops) {
+  for (const stop of stops) {
     const name = fold(stop.name)
     const position = name.indexOf(trimmed)
     if (position === -1) continue
@@ -148,4 +161,37 @@ export const searchStops = (
   }
   scored.sort((a, b) => a.rank - b.rank || a.stop.name.length - b.stop.name.length)
   return scored.slice(0, limit).map((entry) => entry.stop)
+}
+
+export const routesAtStop = (
+  routes: ReadonlyArray<Route>,
+  stopId: string
+): ReadonlyArray<Route> => routes.filter((route) => route.stops.some((stop) => stop.stopId === stopId))
+
+export const stopPosition = (route: Route, stopId: string): number | null => {
+  const position = route.stops.findIndex((stop) => stop.stopId === stopId)
+  return position === -1 ? null : position
+}
+
+export const stepAlong = (route: Route, stopId: string, delta: number): string | null => {
+  const position = stopPosition(route, stopId)
+  if (position === null) return null
+  const target = Math.min(Math.max(position + delta, 0), route.stops.length - 1)
+  return route.stops[target]?.stopId ?? null
+}
+
+export const walkLinksOf = (
+  stops: ReadonlyArray<Stop>,
+  stop: Stop,
+  radiusMetres = WALK_LINK_METRES
+): ReadonlyArray<StopLink> => {
+  const grid = new PointGrid(stops.map((entry) => [entry.lat, entry.lng] as const))
+  return grid
+    .near(stop.lat, stop.lng, radiusMetres)
+    .map((position) => ({
+      stopId: stops[position].id,
+      metres: metresBetween(stop.lat, stop.lng, stops[position].lat, stops[position].lng)
+    }))
+    .filter((link) => link.stopId !== stop.id)
+    .sort((a, b) => a.metres - b.metres)
 }

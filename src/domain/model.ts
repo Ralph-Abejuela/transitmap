@@ -83,5 +83,11 @@ export const rideSequence = (itinerary: Itinerary): string =>
     .map((leg) => leg.routeId)
     .join(">")
 
-export const routeLabel = (route: Route): string =>
-  route.ref !== null && route.ref.length > 0 ? `${route.ref} ${route.name}` : route.name
+export const routeLabel = (route: Route): string => {
+  const name = route.name.trim()
+  const ref = route.ref === null ? "" : route.ref.trim()
+  if (name.length === 0) return ref.length === 0 ? "Unnamed route" : ref
+  if (ref.length === 0) return name
+  const pattern = new RegExp(`\\b${ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i")
+  return pattern.test(name) ? name : `${ref} ${name}`
+}
