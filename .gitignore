@@ -13,6 +13,10 @@ dist-ssr
 *.local
 .shots
 
+# Overpass responses cached by scripts/osm.ts
+scripts/raw
+payload-sample.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
